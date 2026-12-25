@@ -75,6 +75,8 @@
 namespace inotify {
 
 class Inotify {
+  friend struct InotifyTestAccess;
+
  public:
   Inotify();
   ~Inotify();
