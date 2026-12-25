@@ -143,9 +143,10 @@ void Inotify::watchFile(fs::path filePath)
     if (fs::exists(filePath)) {
         mError = 0;
         int wd = 0;
-        if (!isIgnored(filePath.string())) {
-            wd = inotify_add_watch(mInotifyFd, filePath.string().c_str(), mEventMask);
+        if (isIgnored(filePath.string())) {
+            return;
         }
+        wd = inotify_add_watch(mInotifyFd, filePath.string().c_str(), mEventMask);
 
         if (wd == -1) {
             mError = errno;
@@ -161,6 +162,8 @@ void Inotify::watchFile(fs::path filePath)
                         << ". Path: " << filePath.string();
             throw std::runtime_error(errorStream.str());
         }
+        mDirectorieMap.left.erase(wd);
+        mDirectorieMap.right.erase(filePath);
         mDirectorieMap.left.insert({wd, filePath});
     } else {
         throw std::invalid_argument(
@@ -200,11 +203,16 @@ void Inotify::removeWatch(int wd)
         errorStream << "Failed to remove watch! " << strerror(mError) << ".";
         throw std::runtime_error(errorStream.str());
     }
+    mDirectorieMap.left.erase(wd);
 }
 
 fs::path Inotify::wdToPath(int wd)
 {
-    return mDirectorieMap.left.at(wd);
+    auto watch = mDirectorieMap.left.find(wd);
+    if (watch == mDirectorieMap.left.end()) {
+        return fs::path();
+    }
+    return watch->second;
 }
 
 void Inotify::setEventMask(uint32_t eventMask)
@@ -331,13 +339,21 @@ void Inotify::readEventsFromBuffer(
     while (i < length) {
         inotify_event* event = ((struct inotify_event*)&buffer[i]);
 
-        if(event->mask & IN_IGNORED){
+        if (event->mask & IN_IGNORED) {
             i += EVENT_SIZE + event->len;
-            mDirectorieMap.left.erase(event->wd);
+            continue;
+        }
+
+        if (event->mask & IN_Q_OVERFLOW) {
+            i += EVENT_SIZE + event->len;
             continue;
         }
 
         auto path = wdToPath(event->wd);
+        if (path.empty()) {
+            i += EVENT_SIZE + event->len;
+            continue;
+        }
 
         if (fs::is_directory(path)) {
             path = path / std::string(event->name);
